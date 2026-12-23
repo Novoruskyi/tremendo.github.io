@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Кто первый?</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: #111; color: #fff; font-family: system-ui, sans-serif; }
+  main { width: 100%; max-width: 760px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .play { flex: 1 1 280px; text-align: center; }
+  .scores { flex: 1 1 240px; background: #1a1a1a; border: 1px solid #333; border-radius: 14px; padding: 14px; }
+  h2, h3 { margin: 0 0 14px; }
+  #buzz { width: 100%; max-width: 320px; aspect-ratio: 1; border: none; border-radius: 50%; font-size: 36px; font-weight: 800;
+    background: #22c55e; color: #fff; cursor: pointer; box-shadow: 0 0 60px #22c55e66; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #buzz:disabled { background: #333; color: #777; box-shadow: none; cursor: default; }
+  #buzz.mine { background: #eab308; color: #111; box-shadow: 0 0 60px #eab30888; }
+  #status { min-height: 30px; margin-top: 16px; font-size: 22px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 10px; border-radius: 8px; overflow-wrap: anywhere; }
+  li.me { background: #262626; font-weight: 700; }
+  li.winner { background: #eab308; color: #111; }
+  li.out { opacity: .4; }
+</style>
+</head>
+<body>
+<main>
+  <section class="play">
+    <h2 id="hello">Подключение…</h2>
+    <button id="buzz" type="button" disabled>ЖМИ</button>
+    <div id="status"></div>
+  </section>
+  <section class="scores">
+    <h3>Очки</h3>
+    <ul id="list"></ul>
+  </section>
+</main>
+
+<script type="module">
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+// ===== ВПИШИ СВОИ ДАННЫЕ (Publishable key, НЕ secret) =====
+const SUPABASE_URL = 'https://jpzbwkwhyuwpaqiigcoj.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_XNQT_-WrSV1rg8XRblWy4w_7_R2hy6z';
+// ==========================================================
+
+const $ = (id) => document.getElementById(id);
+const token = new URLSearchParams(location.hash.slice(1)).get('p');
+let sb, myId = null, board = null, pressing = false;
+
+addEventListener('hashchange', () => location.reload());
+
+function render() {
+  if (!board) return;
+  const me = board.players.find((p) => p.id === myId);
+  const winner = board.players.find((p) => p.id === board.winner_id);
+  const out = board.excluded.includes(myId);
+  const mine = !!me && board.winner_id === myId;
+
+  $('hello').textContent = me ? me.name : 'Ссылка недействительна';
+  $('buzz').disabled = !me || !board.is_open || !!board.winner_id || out || pressing;
+  $('buzz').classList.toggle('mine', mine);
+  $('status').textContent = !me ? 'Попроси у ведущего новую ссылку'
+    : mine ? 'Ты отвечаешь!'
+    : winner ? `Отвечает: ${winner.name}`
+    : out ? 'Ты уже отвечал на этот вопрос'
+    : board.is_open ? 'Можно отвечать!'
+    : 'Жди вопроса';
+
+  $('list').replaceChildren(...[...board.players].sort((a, b) => b.score - a.score).map((p) => {
+    const li = document.createElement('li');
+    li.className = [p.id === myId && 'me', p.id === board.winner_id && 'winner', board.excluded.includes(p.id) && 'out'].filter(Boolean).join(' ');
+    const name = document.createElement('span');
+    name.textContent = p.name;
+    const score = document.createElement('b');
+    score.textContent = p.score;
+    li.append(name, score);
+    return li;
+  }));
+}
+
+let request = 0;
+async function load() {
+  const n = ++request;
+  const [state, who] = await Promise.all([
+    sb.from('board').select('*').eq('id', 1).single(),
+    sb.rpc('whoami', { p_token: token || '' }),
+  ]);
+  if (n !== request) return;   // пришёл устаревший ответ
+  if (state.error || who.error) {
+    console.error(state.error || who.error);
+    $('status').textContent = 'Нет связи с базой';
+    return;
+  }
+  board = state.data;
+  myId = who.data;
+  render();
+}
+
+$('buzz').addEventListener('click', async () => {
+  pressing = true;
+  render();
+  const { error } = await sb.rpc('press', { p_token: token });
+  await load();
+  pressing = false;
+  render();
+  if (error) $('status').textContent = 'Не отправилось, нажми ещё раз';
+});
+
+try {
+  sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+  sb.channel('board')
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'board' }, load)
+    .subscribe((status) => { if (status === 'SUBSCRIBED') load(); });
+  load();
+  setInterval(load, 3000);   // подстраховка
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+} catch (err) {
+  console.error(err);
+  $('status').textContent = 'Не заполнены данные Supabase';
+}
+</script>
+</body>
+</html>
