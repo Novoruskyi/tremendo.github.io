@@ -22,6 +22,13 @@
   li.me { background: #262626; font-weight: 700; }
   li.winner { background: #eab308; color: #111; }
   li.out { opacity: .4; }
+  dialog { width: min(520px, calc(100vw - 32px)); max-height: 90vh; max-height: 90dvh; overflow: auto; padding: 18px;
+    border: 1px solid #444; border-radius: 16px; background: #1a1a1a; color: #fff; text-align: center; }
+  dialog::backdrop { background: #000c; }
+  #msgText { margin: 0 0 14px; font-size: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #msgImage { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto 14px; border-radius: 10px; }
+  #msgImage[hidden], #msgText:empty { display: none; }
+  #msgClose { padding: 12px 36px; font-size: 18px; border: none; border-radius: 10px; background: #3b82f6; color: #fff; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -36,6 +43,12 @@
     <ul id="list"></ul>
   </section>
 </main>
+
+<dialog id="msg">
+  <p id="msgText"></p>
+  <img id="msgImage" alt="" hidden>
+  <button id="msgClose" type="button">Закрыть</button>
+</dialog>
 
 <script type="module">
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
@@ -81,11 +94,36 @@ function render() {
 }
 
 let request = 0;
+let live = false;   // работает ли realtime
+let last = 0;
+let mail = null;    // счётчик сообщений, уже проверенный
+let msgId = null;
+
+async function checkMail() {
+  const seen = board.mail;
+  if (seen === undefined || seen === mail || !myId) return;
+  mail = seen;
+  const { data, error } = await sb.rpc('inbox', { p_token: token });
+  if (error) { mail = null; return; }   // попробуем ещё раз
+  if (!data || data.id === msgId) return;
+  msgId = data.id;
+  $('msgText').textContent = data.body;
+  $('msgImage').hidden = !data.image;
+  $('msgImage').src = data.image || 'data:,';
+  if (!$('msg').open) $('msg').showModal();
+}
+
+$('msgClose').addEventListener('click', () => $('msg').close());
+$('msg').addEventListener('close', async () => {
+  const { error } = await sb.rpc('read_message', { p_token: token, p_id: msgId });
+  if (error) console.error(error);
+});
 async function load() {
   const n = ++request;
+  last = Date.now();
   const [state, who] = await Promise.all([
     sb.from('board').select('*').eq('id', 1).single(),
-    sb.rpc('whoami', { p_token: token || '' }),
+    myId ? { data: myId } : sb.rpc('whoami', { p_token: token || '' }),   // спрашиваем один раз
   ]);
   if (n !== request) return;   // пришёл устаревший ответ
   if (state.error || who.error) {
@@ -96,6 +134,7 @@ async function load() {
   board = state.data;
   myId = who.data;
   render();
+  checkMail();
 }
 
 $('buzz').addEventListener('click', async () => {
@@ -112,9 +151,10 @@ try {
   sb = createClient(SUPABASE_URL, SUPABASE_KEY);
   sb.channel('board')
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'board' }, load)
-    .subscribe((status) => { if (status === 'SUBSCRIBED') load(); });
+    .subscribe((status) => { live = status === 'SUBSCRIBED'; if (live) load(); });
   load();
-  setInterval(load, 3000);   // подстраховка
+  // подстраховка: редко, пока realtime работает, и часто, если отвалился
+  setInterval(() => { if (!document.hidden && Date.now() - last >= (live ? 20000 : 3000)) load(); }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 } catch (err) {
   console.error(err);
